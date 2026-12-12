@@ -149,7 +149,7 @@ grant select on settings, categories, menu_items, promotions to anon, authentica
 
 -- Returns the staff member behind a session token, or raises.
 create or replace function _staff(p_token uuid, p_roles text[])
-returns staff language plpgsql security definer set search_path = public as $$
+returns staff language plpgsql security definer set search_path = public, extensions as $$
 declare s staff;
 begin
   select st.* into s
@@ -164,7 +164,7 @@ end $$;
 revoke all on function _staff(uuid, text[]) from public, anon, authenticated;
 
 create or replace function _order_json(p_id uuid)
-returns json language sql security definer set search_path = public as $$
+returns json language sql security definer set search_path = public, extensions as $$
   select json_build_object(
     'id', o.id, 'table_no', o.table_no, 'status', o.status,
     'payment_method', o.payment_method, 'paid', o.paid, 'note', o.note,
@@ -181,12 +181,12 @@ revoke all on function _order_json(uuid) from public, anon, authenticated;
 
 -- Table number for a QR code (so the menu can say "Table 4").
 create or replace function table_for_code(p_code text)
-returns int language sql security definer set search_path = public as $$
+returns int language sql security definer set search_path = public, extensions as $$
   select no from dining_tables where code = p_code
 $$;
 
 create or replace function place_order(p_code text, p_items jsonb, p_note text, p_payment text)
-returns uuid language plpgsql security definer set search_path = public as $$
+returns uuid language plpgsql security definer set search_path = public, extensions as $$
 declare
   v_table int; v_order uuid; v_total int := 0; r record; v_count int := 0;
 begin
@@ -222,12 +222,12 @@ begin
 end $$;
 
 create or replace function get_order(p_id uuid)
-returns json language sql security definer set search_path = public as $$
+returns json language sql security definer set search_path = public, extensions as $$
   select _order_json(p_id)
 $$;
 
 create or replace function submit_feedback(p_order uuid, p_rating int, p_comment text)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 begin
   if not exists (select 1 from orders where id = p_order and status = 'served') then
     raise exception 'You can rate your meal once it has been served';
@@ -240,7 +240,7 @@ end $$;
 -- ---------- Staff login ----------
 
 create or replace function staff_login(p_pin text)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v_token uuid;
 begin
   -- Lock all PIN logins for a while after many wrong PINs (stops guessing).
@@ -258,7 +258,7 @@ begin
 end $$;
 
 create or replace function staff_logout(p_token uuid)
-returns void language sql security definer set search_path = public as $$
+returns void language sql security definer set search_path = public, extensions as $$
   delete from staff_sessions where token = p_token
 $$;
 
@@ -266,7 +266,7 @@ $$;
 
 -- scope: 'kitchen' = new + preparing; 'waiter' = ready + served today; 'all' = today (admin)
 create or replace function staff_orders(p_token uuid, p_scope text)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v json;
 begin
   s := _staff(p_token, case p_scope when 'kitchen' then array['kitchen']
@@ -284,7 +284,7 @@ begin
 end $$;
 
 create or replace function set_order_status(p_token uuid, p_order uuid, p_status text)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; cur text;
 begin
   s := _staff(p_token, array['kitchen', 'waiter']);
@@ -309,7 +309,7 @@ begin
 end $$;
 
 create or replace function set_order_paid(p_token uuid, p_order uuid, p_paid boolean)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s staff;
 begin
   s := _staff(p_token, array['waiter']);
@@ -319,7 +319,7 @@ end $$;
 -- ---------- Admin ----------
 
 create or replace function admin_save_settings(p_token uuid, p jsonb)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s staff;
 begin
   s := _staff(p_token, array['admin']);
@@ -336,7 +336,7 @@ begin
 end $$;
 
 create or replace function admin_save_category(p_token uuid, p jsonb)
-returns uuid language plpgsql security definer set search_path = public as $$
+returns uuid language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v uuid := nullif(p->>'id', '')::uuid;
 begin
   s := _staff(p_token, array['admin']);
@@ -351,7 +351,7 @@ begin
 end $$;
 
 create or replace function admin_delete_category(p_token uuid, p_id uuid)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s staff;
 begin
   s := _staff(p_token, array['admin']);
@@ -359,7 +359,7 @@ begin
 end $$;
 
 create or replace function admin_save_item(p_token uuid, p jsonb)
-returns uuid language plpgsql security definer set search_path = public as $$
+returns uuid language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v uuid := nullif(p->>'id', '')::uuid;
 begin
   s := _staff(p_token, array['admin']);
@@ -381,7 +381,7 @@ begin
 end $$;
 
 create or replace function admin_delete_item(p_token uuid, p_id uuid)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s staff;
 begin
   s := _staff(p_token, array['admin']);
@@ -389,7 +389,7 @@ begin
 end $$;
 
 create or replace function admin_promotions(p_token uuid)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v json;
 begin
   s := _staff(p_token, array['admin']);
@@ -398,7 +398,7 @@ begin
 end $$;
 
 create or replace function admin_save_promotion(p_token uuid, p jsonb)
-returns uuid language plpgsql security definer set search_path = public as $$
+returns uuid language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v uuid := nullif(p->>'id', '')::uuid;
 begin
   s := _staff(p_token, array['admin']);
@@ -419,7 +419,7 @@ begin
 end $$;
 
 create or replace function admin_delete_promotion(p_token uuid, p_id uuid)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s staff;
 begin
   s := _staff(p_token, array['admin']);
@@ -427,7 +427,7 @@ begin
 end $$;
 
 create or replace function admin_tables(p_token uuid)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v json;
 begin
   s := _staff(p_token, array['admin']);
@@ -437,7 +437,7 @@ end $$;
 
 -- Make sure tables 1..p_count exist (never deletes tables that have orders).
 create or replace function admin_set_table_count(p_token uuid, p_count int)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s staff;
 begin
   s := _staff(p_token, array['admin']);
@@ -448,7 +448,7 @@ end $$;
 
 -- New QR code for one table (old printed code stops working).
 create or replace function admin_new_table_code(p_token uuid, p_no int)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s staff;
 begin
   s := _staff(p_token, array['admin']);
@@ -456,7 +456,7 @@ begin
 end $$;
 
 create or replace function admin_staff(p_token uuid)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v json;
 begin
   s := _staff(p_token, array['admin']);
@@ -466,7 +466,7 @@ begin
 end $$;
 
 create or replace function admin_save_staff(p_token uuid, p jsonb)
-returns void language plpgsql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v uuid := nullif(p->>'id', '')::uuid; v_pin text := coalesce(p->>'pin', '');
 begin
   s := _staff(p_token, array['admin']);
@@ -489,7 +489,7 @@ begin
 end $$;
 
 create or replace function admin_feedback(p_token uuid)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v json;
 begin
   s := _staff(p_token, array['admin']);
@@ -501,7 +501,7 @@ end $$;
 
 -- Totals for one day (Kigali time).
 create or replace function admin_report(p_token uuid, p_day date)
-returns json language plpgsql security definer set search_path = public as $$
+returns json language plpgsql security definer set search_path = public, extensions as $$
 declare s staff; v json; d0 timestamptz := p_day::timestamp at time zone 'Africa/Kigali';
 begin
   s := _staff(p_token, array['admin']);
