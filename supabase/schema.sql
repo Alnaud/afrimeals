@@ -141,6 +141,10 @@ drop policy if exists "public read promotions" on promotions;
 create policy "public read promotions" on promotions
   for select using (active and (ends_on is null or ends_on >= current_date));
 
+-- New Supabase projects no longer open tables to the website automatically,
+-- so allow reading only the four public tables. Everything else stays closed.
+grant select on settings, categories, menu_items, promotions to anon, authenticated;
+
 -- ---------- Helpers ----------
 
 -- Returns the staff member behind a session token, or raises.
