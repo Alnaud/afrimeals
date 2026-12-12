@@ -21,7 +21,8 @@ create table if not exists settings (
   momo_code text default '',
   hero_image text default ''
 );
-insert into settings (id) values (1) on conflict do nothing;
+-- Afri Meals MTN MoMo Pay code (change it any time in Admin -> Restaurant).
+insert into settings (id, momo_code) values (1, '2373174') on conflict do nothing;
 
 create table if not exists categories (
   id uuid primary key default gen_random_uuid(),
