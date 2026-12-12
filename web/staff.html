@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="rw">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Afri Meals · Staff</title>
+  <meta name="robots" content="noindex" />
+  <meta name="theme-color" content="#1f4d3a" />
+  <link rel="icon" href="images/logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Serif+Display&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="top">
+    <span class="brand">Afri<span>Meals</span> <small class="muted" id="who" style="font-family:'DM Sans';font-size:14px"></small></span>
+    <div class="row">
+      <div class="langs" id="langs"></div>
+      <button class="btn ghost sm hidden" id="logout"></button>
+    </div>
+  </header>
+  <main id="app" class="wrap wide"></main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="config.js"></script>
+  <script src="i18n.js"></script>
+  <script src="common.js"></script>
+  <script src="staff.js"></script>
+</body>
+</html>
