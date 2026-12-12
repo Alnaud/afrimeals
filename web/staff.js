@@ -327,27 +327,72 @@
   }
 
   // ---------- admin: settings ----------
+  // Preview of the customer homepage hero, so the owner sees exactly what customers will see.
+  function heroPreviewHTML(s) {
+    const img = safeImg(s.hero_image || "images/hero.svg");
+    return `<section class="hero hero-preview">
+      <img src="${esc(img)}" alt="" data-hero-img />
+      <div class="over">
+        <div class="eyebrow">${esc(t("c.welcome"))}</div>
+        <h1>${esc(s.name || "Afri Meals")}</h1>
+        <p style="margin:4px 0 0">${esc(pick(s, "tagline"))}</p>
+      </div>
+    </section>`;
+  }
+
   async function loadSettings() {
     const box = document.getElementById("pane");
     const { data: s, error } = await sb.from("settings").select("*").eq("id", 1).single();
     if (error) return fail(error);
-    box.innerHTML = `<form class="card stack" id="settings-form">
+    box.innerHTML = `<div class="card stack" id="hero-card">
+        <div><h3>${esc(t("a.heroTitle"))}</h3><p class="small muted" style="margin:4px 0 0">${esc(t("a.heroHelp"))}</p></div>
+        ${heroPreviewHTML(s)}
+        <input type="file" accept="image/*" id="hero-file" class="hidden"/>
+        <div class="row" style="flex-wrap:wrap;gap:8px">
+          <button class="btn" type="button" id="hero-change">📷 ${esc(t("a.heroChange"))}</button>
+          <button class="btn ghost" type="button" id="hero-reset" ${s.hero_image ? "" : "disabled"}>${esc(t("a.heroReset"))}</button>
+        </div>
+      </div>
+      <form class="card stack" id="settings-form" style="margin-top:16px">
       ${input("name", t("a.rName"), s.name, "required maxlength=60")}
       <div class="grid2">${input("tagline_en", t("a.taglineEn"), s.tagline_en, "maxlength=120")}${input("tagline_rw", t("a.taglineRw"), s.tagline_rw, "maxlength=120")}</div>
       <div class="grid2">${input("address", t("c.address"), s.address, "maxlength=120")}${input("hours", t("c.hours"), s.hours, "maxlength=120")}</div>
       <div class="grid2">${input("phone", t("c.phone"), s.phone, "maxlength=30")}${input("momo_code", t("a.momo"), s.momo_code, "maxlength=20")}</div>
-      ${photo("hero_image", t("a.heroPhoto"), s.hero_image)}
       <button class="btn" type="submit">${esc(t("common.save"))}</button></form>`;
-    const form = document.getElementById("settings-form");
-    form.querySelector("input[type=file]").addEventListener("change", async (e) => {
-      const f = e.target.files?.[0]; if (!f) return;
-      const data = await resizeImage(f, 1200);
-      form.elements.hero_image.value = data;
-      form.querySelector("[data-preview=hero_image]").src = data;
+
+    const card = document.getElementById("hero-card");
+    const fileIn = document.getElementById("hero-file");
+    const changeBtn = document.getElementById("hero-change");
+    const resetBtn = document.getElementById("hero-reset");
+    const heroImg = card.querySelector("[data-hero-img]");
+    const busy = (on) => { changeBtn.disabled = on; resetBtn.disabled = on || !s.hero_image; };
+
+    // The photo saves straight away; the other restaurant details keep their own Save button.
+    async function saveHero(value) {
+      busy(true);
+      try {
+        await call("admin_save_settings", { p: { hero_image: value } });
+        s.hero_image = value;
+        heroImg.src = safeImg(value || "images/hero.svg");
+        toast(t(value ? "a.heroSaved" : "a.heroRemoved"));
+      } catch (err) { fail(err); }
+      busy(false);
+    }
+    changeBtn.addEventListener("click", () => fileIn.click());
+    fileIn.addEventListener("change", async () => {
+      const f = fileIn.files?.[0]; fileIn.value = "";
+      if (!f) return;
+      let data;
+      try { data = await resizeImage(f, 1400); } catch { return toast(t("a.heroBad"), true); }
+      heroImg.src = data;
+      await saveHero(data);
     });
+    resetBtn.addEventListener("click", () => saveHero(""));
+
+    const form = document.getElementById("settings-form");
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const p = Object.fromEntries(["name", "tagline_en", "tagline_rw", "address", "hours", "phone", "momo_code", "hero_image"].map((k) => [k, form.elements[k].value]));
+      const p = Object.fromEntries(["name", "tagline_en", "tagline_rw", "address", "hours", "phone", "momo_code"].map((k) => [k, form.elements[k].value]));
       try { await call("admin_save_settings", { p }); toast(t("a.saved")); } catch (err) { fail(err); }
     });
   }
