@@ -366,7 +366,7 @@ end $$;
 
 -- pg_net lets the database call the "notify" function when an order arrives or changes.
 do $$ begin
-  create extension if not exists pg_net;
+  create extension if not exists pg_net with schema extensions;
 exception when others then raise notice 'pg_net not available: %', sqlerrm;
 end $$;
 
