@@ -141,6 +141,7 @@
       : [{ c: cats.find((c) => c.id === state.cat), items: shown }];
     let lead = "";
     if (online()) lead = `<p class="note">${esc(t("c.etaPickup", { n: prep() }))}</p>`;
+    else if (state.table && state.settings.table_prep_minutes != null) lead = `<p class="note">${esc(t("c.etaTable", { n: state.settings.table_prep_minutes }))}</p>`;
     else if (state.table === null) lead = `<p class="note">${esc(state.settings.online_enabled === false ? t("c.closedOnline") : t("c.noTable"))}</p>`;
     return `<section class="wrap" style="margin-top:24px">
       <h2>${esc(t("c.menu"))}</h2>

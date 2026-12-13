@@ -11,6 +11,7 @@ alter table settings add column if not exists online_enabled boolean not null de
 alter table settings add column if not exists pickup_enabled boolean not null default true;
 alter table settings add column if not exists cash_on_delivery boolean not null default false;
 alter table settings add column if not exists prep_minutes int not null default 60;
+alter table settings add column if not exists table_prep_minutes int not null default 30;
 
 -- ---------- Delivery zones (price depends on how far) ----------
 create table if not exists delivery_zones (
@@ -73,6 +74,43 @@ returns json language sql security definer set search_path = public, extensions 
   ) from orders o where o.id = p_id
 $$;
 revoke all on function _order_json(uuid) from public, anon, authenticated;
+
+-- ---------- Table orders: same as before, plus a ready-by time (30 minutes by default) ----------
+create or replace function place_order(p_code text, p_items jsonb, p_note text, p_payment text)
+returns uuid language plpgsql security definer set search_path = public, extensions as $$
+declare
+  v_table int; v_order uuid; v_total int := 0; r record; v_count int := 0; v_prep int;
+begin
+  select no into v_table from dining_tables where code = p_code;
+  if v_table is null then raise exception 'Unknown table. Please scan the QR code on your table again.'; end if;
+  if p_payment not in ('counter', 'momo') then raise exception 'Choose how to pay'; end if;
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 or jsonb_array_length(p_items) > 40 then
+    raise exception 'Your order is empty';
+  end if;
+  if (select count(*) from orders where table_no = v_table and created_at > now() - interval '10 minutes') >= 6 then
+    raise exception 'Too many orders from this table. Please call a waiter.';
+  end if;
+  select table_prep_minutes into v_prep from settings where id = 1;
+
+  insert into orders (table_no, note, payment_method, ready_by)
+  values (v_table, left(coalesce(p_note, ''), 300), p_payment, now() + make_interval(mins => greatest(coalesce(v_prep, 30), 0)))
+  returning id into v_order;
+
+  for r in
+    select m.id, m.name_en, m.name_rw, m.price, least(greatest((x->>'qty')::int, 1), 50) as qty
+    from jsonb_array_elements(p_items) x
+    join menu_items m on m.id = (x->>'id')::uuid and m.available
+  loop
+    insert into order_items (order_id, menu_item_id, name, name_rw, price, qty)
+    values (v_order, r.id, r.name_en, r.name_rw, r.price, r.qty);
+    v_total := v_total + r.price * r.qty;
+    v_count := v_count + 1;
+  end loop;
+
+  if v_count = 0 then raise exception 'These dishes are not available right now'; end if;
+  update orders set total = v_total where id = v_order;
+  return v_order;
+end $$;
 
 -- ---------- Customer: order online ----------
 create or replace function place_online_order(
@@ -229,7 +267,8 @@ begin
     online_enabled = coalesce((p->>'online_enabled')::boolean, online_enabled),
     pickup_enabled = coalesce((p->>'pickup_enabled')::boolean, pickup_enabled),
     cash_on_delivery = coalesce((p->>'cash_on_delivery')::boolean, cash_on_delivery),
-    prep_minutes = coalesce(least(greatest((p->>'prep_minutes')::int, 0), 600), prep_minutes)
+    prep_minutes = coalesce(least(greatest((p->>'prep_minutes')::int, 0), 600), prep_minutes),
+    table_prep_minutes = coalesce(least(greatest((p->>'table_prep_minutes')::int, 0), 600), table_prep_minutes)
   where id = 1;
 end $$;
 
@@ -301,6 +340,9 @@ create table if not exists app_private (
 insert into app_private (id) values (1) on conflict do nothing;
 alter table app_private enable row level security;
 revoke all on push_subscriptions, app_private from anon, authenticated;
+-- The "notify" function reads these with the service key.
+grant select, insert, update, delete on push_subscriptions, app_private to service_role;
+grant select on orders, order_items, staff to service_role;
 
 create or replace function save_push_subscription(p_token uuid, p_sub jsonb)
 returns void language plpgsql security definer set search_path = public, extensions as $$

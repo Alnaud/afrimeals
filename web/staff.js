@@ -533,7 +533,10 @@
         ${checkbox("online_enabled", t("a.onlineOn"), s.online_enabled)}
         ${checkbox("pickup_enabled", t("a.pickupOn"), s.pickup_enabled)}
         ${checkbox("cash_on_delivery", t("a.codOn"), s.cash_on_delivery)}
-        <label class="field" style="max-width:260px">${esc(t("a.prep"))}<input name="prep_minutes" type="number" min="0" max="600" value="${esc(s.prep_minutes ?? 60)}"/></label>
+        <div class="grid2" style="max-width:560px">
+          <label class="field">${esc(t("a.prep"))}<input name="prep_minutes" type="number" min="0" max="600" value="${esc(s.prep_minutes ?? 60)}"/></label>
+          <label class="field">${esc(t("a.tablePrep"))}<input name="table_prep_minutes" type="number" min="0" max="600" value="${esc(s.table_prep_minutes ?? 30)}"/></label>
+        </div>
         <p class="small muted" style="margin-top:4px">${esc(t("a.prepHelp"))}</p>
         <button class="btn" type="submit">${esc(t("common.save"))}</button>
       </form>
@@ -548,7 +551,8 @@
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const p = { online_enabled: form.online_enabled.checked, pickup_enabled: form.pickup_enabled.checked,
-        cash_on_delivery: form.cash_on_delivery.checked, prep_minutes: Math.round(Number(form.prep_minutes.value) || 0) };
+        cash_on_delivery: form.cash_on_delivery.checked, prep_minutes: Math.round(Number(form.prep_minutes.value) || 0),
+        table_prep_minutes: Math.round(Number(form.table_prep_minutes.value) || 0) };
       try { await call("admin_save_settings", { p }); toast(t("a.saved")); } catch (err) { fail(err); }
     });
   }

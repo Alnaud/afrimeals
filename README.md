@@ -41,6 +41,7 @@ to bring it (and can share their location), and pays with MTN MoMo.
 1. MoMo orders wait in the waiter screen under **"Check MoMo"**. When the money arrives on the Afri Meals MoMo phone,
    tap **Payment received**. Only then does the kitchen see the order, and the preparation clock starts.
 2. Every online order shows a **"ready by"** time: preparation time (60 minutes by default) after the payment.
+   Table orders get one too (30 minutes by default). Change both in Admin → Delivery.
    The customer sees the same time on their phone.
 3. When the kitchen marks it ready: delivery → **Out for delivery** → **Delivered**; pickup → **Picked up**.
    Each ticket has Call, WhatsApp (message already written) and Map buttons.
