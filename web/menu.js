@@ -1,8 +1,12 @@
-// Customer screen: welcome, offers, menu, order, live status, feedback.
+// Customer screen: welcome, offers, menu, order (at the table, or online for
+// delivery / pickup), live status, feedback.
 (function () {
   const { sb, t, pick, rwf, esc, safeImg, toast, rpc, store, langToggle } = window.AM;
   const app = document.getElementById("app");
   const code = new URLSearchParams(location.search).get("t") || "";
+
+  let saved = {};
+  try { saved = JSON.parse(store.get("am-customer") || "{}") || {}; } catch { saved = {}; }
 
   const state = {
     table: null,          // table number, or 0 if the code is invalid, null if no code
@@ -10,10 +14,17 @@
     categories: [],
     items: [],
     offers: [],
+    zones: [],
     cat: "all",
     cart: {},             // itemId -> qty
     note: "",
-    pay: "counter",
+    pay: code ? "counter" : "momo",
+    otype: "delivery",    // online orders: "delivery" | "pickup"
+    name: saved.name || "",
+    phone: saved.phone || "",
+    zone: saved.zone || "",
+    address: saved.address || "",
+    lat: null, lng: null,
     sheet: false,
     sending: false,
     view: "menu",         // "menu" | "track"
@@ -31,6 +42,9 @@
 
   langToggle(document.getElementById("langs"));
   window.addEventListener("am-lang", render);
+
+  // No table QR code + online orders switched on = order for delivery or pickup.
+  const online = () => !code && state.settings.online_enabled === true;
 
   async function load() {
     try {
@@ -52,18 +66,30 @@
       app.innerHTML = `<div class="wrap card center" style="margin-top:24px"><p>${esc(t("common.error"))}</p><button class="btn" onclick="location.reload()">↻</button></div>`;
       return;
     }
-    const recent = myOrders().find((o) => Date.now() - o.at < 3 * 3600_000);
+    if (online()) {
+      const z = await sb.from("delivery_zones").select("*").order("sort");
+      state.zones = z.error ? [] : z.data || [];
+      if (!state.zones.some((x) => x.id === state.zone)) state.zone = "";
+      if (!state.settings.momo_code && state.settings.cash_on_delivery) state.pay = "counter";
+    }
+    const recent = myOrders().find((o) => Date.now() - o.at < 4 * 3600_000);
     if (recent) { state.orderId = recent.id; state.view = "track"; poll(); }
     render();
   }
 
   const count = () => Object.values(state.cart).reduce((a, b) => a + b, 0);
-  const total = () =>
+  const foodTotal = () =>
     Object.entries(state.cart).reduce((s, [id, q]) => {
       const it = state.items.find((i) => i.id === id);
       return s + (it ? it.price * q : 0);
     }, 0);
-  const canOrder = () => !!state.table;
+  const zoneRow = () => state.zones.find((z) => z.id === state.zone);
+  const fee = () => (online() && state.otype === "delivery" && zoneRow() ? zoneRow().fee : 0);
+  const total = () => foodTotal() + fee();
+  const canOrder = () => !!state.table || online();
+  const prep = () => Number(state.settings.prep_minutes ?? 60);
+  const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const momoDial = (code) => `tel:${encodeURIComponent(`*182*8*1*${code}#`)}`;
 
   function qtyControl(id) {
     const q = state.cart[id] || 0;
@@ -77,6 +103,7 @@
     let tableLine = "";
     if (state.table) tableLine = `<span class="pill">${esc(t("c.youAreAt", { n: state.table }))}</span>`;
     else if (state.table === 0) tableLine = `<span class="pill" style="background:#f2817a">${esc(t("c.badTable"))}</span>`;
+    else if (online()) tableLine = `<span class="pill">${esc(t("c.online"))}</span>`;
     return `<section class="hero">
       <img src="${esc(img)}" alt="" />
       <div class="over wrap">
@@ -112,9 +139,12 @@
       ? [...cats.map((c) => ({ c, items: shown.filter((i) => i.category_id === c.id) })),
          { c: null, items: shown.filter((i) => !cats.some((c) => c.id === i.category_id)) }]
       : [{ c: cats.find((c) => c.id === state.cat), items: shown }];
+    let lead = "";
+    if (online()) lead = `<p class="note">${esc(t("c.etaPickup", { n: prep() }))}</p>`;
+    else if (state.table === null) lead = `<p class="note">${esc(state.settings.online_enabled === false ? t("c.closedOnline") : t("c.noTable"))}</p>`;
     return `<section class="wrap" style="margin-top:24px">
       <h2>${esc(t("c.menu"))}</h2>
-      ${state.table === null ? `<p class="note">${esc(t("c.noTable"))}</p>` : ""}
+      ${lead}
       <nav class="tabs" aria-label="${esc(t("c.menu"))}">
         <button class="tab ${state.cat === "all" ? "on" : ""}" data-cat="all">${esc(t("c.all"))}</button>
         ${cats.map((c) => `<button class="tab ${state.cat === c.id ? "on" : ""}" data-cat="${c.id}">${esc(pick(c, "name"))}</button>`).join("")}
@@ -141,46 +171,106 @@
   function barHTML() {
     if (!count() || state.sheet) return "";
     return `<div class="bar"><button class="btn" id="open-sheet">
-      <span>${esc(t("c.viewOrder", { n: count() }))}</span><span>${rwf(total())}</span></button></div>`;
+      <span>${esc(t("c.viewOrder", { n: count() }))}</span><span>${rwf(foodTotal())}</span></button></div>`;
+  }
+
+  // Extra fields for delivery / pickup orders.
+  function onlineFieldsHTML() {
+    const s = state.settings;
+    const del = state.otype === "delivery";
+    return `<div class="field"><span>${esc(t("c.howGet"))}</span>
+        <div class="choice">
+          <button type="button" class="${del ? "on" : ""}" data-otype="delivery">${esc(t("c.delivery"))}</button>
+          ${s.pickup_enabled ? `<button type="button" class="${!del ? "on" : ""}" data-otype="pickup">${esc(t("c.pickup"))}</button>` : ""}
+        </div></div>
+      <div class="grid2">
+        <label class="field">${esc(t("c.name"))}<input id="cname" maxlength="60" autocomplete="name" value="${esc(state.name)}"/></label>
+        <label class="field">${esc(t("c.phoneNum"))}<input id="cphone" type="tel" inputmode="tel" autocomplete="tel" maxlength="16" placeholder="${esc(t("c.phonePh"))}" value="${esc(state.phone)}"/></label>
+      </div>
+      ${del ? `<label class="field">${esc(t("c.zone"))}
+          <select id="czone"><option value="">—</option>${state.zones.map((z) =>
+            `<option value="${z.id}" ${z.id === state.zone ? "selected" : ""}>${esc(pick(z, "name"))} · ${rwf(z.fee)}</option>`).join("")}</select></label>
+        <label class="field">${esc(t("c.where"))}
+          <textarea id="caddr" rows="2" maxlength="300" placeholder="${esc(t("c.wherePh"))}">${esc(state.address)}</textarea></label>
+        <button type="button" class="btn ghost sm" id="geo">${esc(state.lat != null ? t("c.locOk") : t("c.shareLoc"))}</button>` : ""}
+      <p class="note">${esc(t(del ? "c.etaDelivery" : "c.etaPickup", { n: prep() }))}</p>`;
+  }
+
+  function payHTML() {
+    const s = state.settings;
+    const momo = s.momo_code;
+    if (!online()) {
+      return `<div class="field"><span>${esc(t("c.pay"))}</span>
+        <div class="choice">
+          <button type="button" class="${state.pay === "counter" ? "on" : ""}" data-pay="counter">💵 ${esc(t("c.payCounter"))}</button>
+          ${momo ? `<button type="button" class="${state.pay === "momo" ? "on" : ""}" data-pay="momo">📱 ${esc(t("c.payMomo"))}</button>` : ""}
+        </div></div>
+        ${state.pay === "momo" && momo ? `<p class="note">${esc(t("c.momoHint", { amount: rwf(total()), code: momo }))}</p>` : ""}`;
+    }
+    return `<div class="field"><span>${esc(t("c.pay"))}</span>
+      <div class="choice">
+        ${momo ? `<button type="button" class="${state.pay === "momo" ? "on" : ""}" data-pay="momo">${esc(t("c.payMomoFirst"))}</button>` : ""}
+        ${s.cash_on_delivery ? `<button type="button" class="${state.pay === "counter" ? "on" : ""}" data-pay="counter">${esc(t(state.otype === "delivery" ? "c.payCod" : "c.payCodPickup"))}</button>` : ""}
+      </div></div>
+      ${state.pay === "momo" && momo ? `<p class="note">${esc(t("c.momoFirstHint"))}</p>` : ""}`;
   }
 
   function sheetHTML() {
     if (!state.sheet) return "";
     const lines = Object.entries(state.cart).map(([id, q]) => ({ it: state.items.find((i) => i.id === id), q })).filter((l) => l.it);
-    const momo = state.settings.momo_code;
+    const z = zoneRow();
     return `<div class="sheet-bg" id="sheet-bg"><div class="sheet stack" role="dialog" aria-modal="true" aria-label="${esc(t("c.yourOrder"))}">
       <div class="row between"><h2 style="margin:0">${esc(t("c.yourOrder"))}</h2><button class="btn ghost sm" id="close-sheet">✕</button></div>
-      <p class="muted small">${esc(t("common.table", { n: state.table }))}</p>
+      ${online() ? "" : `<p class="muted small">${esc(t("common.table", { n: state.table }))}</p>`}
       ${lines.length ? `<div class="list">${lines.map((l) => `
         <div class="row between"><span class="grow">${esc(pick(l.it, "name"))}<br><span class="small muted">${rwf(l.it.price)}</span></span>${qtyControl(l.it.id)}</div>`).join("")}</div>`
         : `<p class="muted">${esc(t("c.empty"))}</p>`}
+      ${online() ? onlineFieldsHTML() : ""}
       <label class="field">${esc(t("c.note"))}
         <textarea id="note" rows="2" maxlength="300" placeholder="${esc(t("c.notePh"))}">${esc(state.note)}</textarea></label>
-      <div class="field"><span>${esc(t("c.pay"))}</span>
-        <div class="choice">
-          <button type="button" class="${state.pay === "counter" ? "on" : ""}" data-pay="counter">💵 ${esc(t("c.payCounter"))}</button>
-          ${momo ? `<button type="button" class="${state.pay === "momo" ? "on" : ""}" data-pay="momo">📱 ${esc(t("c.payMomo"))}</button>` : ""}
-        </div></div>
-      ${state.pay === "momo" && momo ? `<p class="note">${esc(t("c.momoHint", { amount: rwf(total()), code: momo }))}</p>` : ""}
+      ${payHTML()}
+      ${fee() ? `<div class="row between small"><span>${esc(t("c.food"))}</span><span>${rwf(foodTotal())}</span></div>
+        <div class="row between small"><span>${esc(t("c.deliveryFee", { zone: pick(z, "name") }))}</span><span>${rwf(fee())}</span></div>` : ""}
       <div class="row between"><strong>${esc(t("common.total"))}</strong><strong class="price" style="font-size:22px">${rwf(total())}</strong></div>
-      <button class="btn full" id="place" ${!lines.length || state.sending ? "disabled" : ""}>${esc(state.sending ? t("c.sending") : t("c.place"))}</button>
+      <button class="btn full" id="place" ${!lines.length || state.sending ? "disabled" : ""}>${esc(state.sending ? t("c.sending") : online() ? t("c.placeOnline") : t("c.place"))}</button>
     </div></div>`;
+  }
+
+  function statusText(o) {
+    if (o.order_type === "delivery" && o.status === "ready") return t("c.status.readyDelivery");
+    if (o.order_type === "pickup" && o.status === "ready") return t("c.status.readyPickup");
+    if (o.order_type === "delivery" && o.status === "served") return t("c.status.delivered");
+    if (o.order_type === "pickup" && o.status === "served") return t("c.status.pickedUp");
+    return t(`c.status.${o.status}`);
   }
 
   function trackHTML() {
     const o = state.order;
     if (!o) return `<div class="wrap" style="margin-top:24px"><p class="muted">${esc(t("common.loading"))}</p></div>`;
-    const order = ["new", "preparing", "ready", "served"];
+    const type = o.order_type || "table";
+    const order = type === "delivery" ? ["awaiting_payment", "new", "preparing", "ready", "out", "served"]
+      : type === "pickup" ? ["awaiting_payment", "new", "preparing", "ready", "served"]
+      : ["new", "preparing", "ready", "served"];
     const step = order.indexOf(o.status);
     const fb = o.status === "served" && !o.has_feedback;
+    const momo = state.settings.momo_code;
+    const where = type === "delivery" ? t("c.deliveryTo", { place: o.address || o.zone_name })
+      : type === "pickup" ? t("c.pickupAt") : t("common.table", { n: o.table_no });
+    const showEta = o.ready_by && ["new", "preparing"].includes(o.status);
+    const phone = state.settings.phone;
     return `<section class="wrap" style="margin-top:24px">
       <div class="card stack">
-        <div class="row between"><h2 style="margin:0">${esc(t("c.trackTitle"))}</h2><span class="badge">${esc(t("common.table", { n: o.table_no }))}</span></div>
-        <p style="font-size:20px;margin:0"><strong>${esc(t(`c.status.${o.status}`))}</strong></p>
-        ${o.status !== "cancelled" ? `<div class="steps">${order.map((_, i) => `<div class="${i <= step ? "on" : ""}"></div>`).join("")}</div>` : ""}
-        <div class="list">${o.items.map((i) => `<div class="row between"><span>${i.qty} × ${esc((window.AM.getLang() === "rw" && i.name_rw) || i.name)}</span><span class="muted">${rwf(i.qty * i.price)}</span></div>`).join("")}</div>
+        <div class="row between"><h2 style="margin:0">${esc(t("c.trackTitle"))}</h2><span class="badge">${esc(type === "table" ? where : t(`common.${type}`))}</span></div>
+        ${type !== "table" ? `<p class="small muted" style="margin:4px 0 0">${esc(where)}</p>` : ""}
+        <p style="font-size:20px;margin:0"><strong>${esc(statusText(o))}</strong></p>
+        ${showEta ? `<p class="eta" style="margin:0">⏱️ ${esc(t(type === "delivery" ? "c.expectedDelivery" : "c.expected", { time: clock(o.ready_by) }))}</p>` : ""}
+        ${o.status !== "cancelled" ? `<div class="steps" style="grid-template-columns:repeat(${order.length},1fr)">${order.map((_, i) => `<div class="${i <= step ? "on" : ""}"></div>`).join("")}</div>` : ""}
+        ${o.status === "awaiting_payment" && momo ? `<div class="note stack"><p style="margin:0">${esc(t("c.payNow", { amount: rwf(o.total), code: momo }))}</p>
+          <a class="btn gold full" href="${esc(momoDial(momo))}">${esc(t("c.dialMomo"))}</a></div>` : ""}
+        <div class="list">${o.items.map((i) => `<div class="row between"><span>${i.qty} × ${esc((window.AM.getLang() === "rw" && i.name_rw) || i.name)}</span><span class="muted">${rwf(i.qty * i.price)}</span></div>`).join("")}
+          ${o.delivery_fee ? `<div class="row between"><span>${esc(t("c.deliveryFee", { zone: o.zone_name }))}</span><span class="muted">${rwf(o.delivery_fee)}</span></div>` : ""}</div>
         <div class="row between"><strong>${esc(t("common.total"))}</strong><strong class="price">${rwf(o.total)}</strong></div>
-        ${o.payment_method === "momo" && state.settings.momo_code && !o.paid ? `<p class="note">${esc(t("c.momoHint", { amount: rwf(o.total), code: state.settings.momo_code }))}</p>` : ""}
+        ${type === "table" && o.payment_method === "momo" && momo && !o.paid ? `<p class="note">${esc(t("c.momoHint", { amount: rwf(o.total), code: momo }))}</p>` : ""}
       </div>
       ${fb ? `<div class="card stack center" style="margin-top:16px">
         <h3>${esc(t("c.rate"))}</h3>
@@ -189,8 +279,9 @@
         <button class="btn full" id="send-fb" ${state.rating ? "" : "disabled"}>${esc(t("c.sendFeedback"))}</button>
       </div>` : ""}
       ${o.status === "served" && o.has_feedback ? `<p class="note center" style="margin-top:16px">${esc(t("c.thanks"))}</p>` : ""}
-      <p class="center muted small" style="margin-top:16px">${esc(t("c.callWaiter"))}</p>
-      ${state.table ? `<button class="btn ghost full" id="order-more">${esc(t("c.orderMore"))}</button>` : ""}
+      <p class="center muted small" style="margin-top:16px">${type === "table" ? esc(t("c.callWaiter"))
+        : phone ? `<a href="tel:${esc(phone.replace(/[^\d+]/g, ""))}">${esc(t("c.callUs", { phone }))}</a>` : ""}</p>
+      ${canOrder() ? `<button class="btn ghost full" id="order-more">${esc(t("c.orderMore"))}</button>` : ""}
     </section>`;
   }
 
@@ -204,15 +295,26 @@
     return `${bits.map(esc).join(" · ")}<br>© ${esc(s.name || "Afri Meals")}`;
   }
 
+  // Keep what the customer typed when the screen redraws.
+  function keepTyped() {
+    const v = (id) => document.getElementById(id)?.value;
+    if (v("note") !== undefined) state.note = v("note");
+    if (v("cname") !== undefined) state.name = v("cname");
+    if (v("cphone") !== undefined) state.phone = v("cphone");
+    if (v("czone") !== undefined) state.zone = v("czone");
+    if (v("caddr") !== undefined) state.address = v("caddr");
+  }
+
   function render() {
     if (!state.settings.name && !state.items.length) return;
-    const keepNote = document.getElementById("note");
-    if (keepNote) state.note = keepNote.value;
+    keepTyped();
     const keepComment = document.getElementById("comment")?.value;
+    const sheetScroll = document.querySelector(".sheet")?.scrollTop;
     app.innerHTML = state.view === "track"
       ? trackHTML()
       : heroHTML() + offersHTML() + menuHTML() + barHTML() + sheetHTML();
     if (keepComment && document.getElementById("comment")) document.getElementById("comment").value = keepComment;
+    if (sheetScroll && document.querySelector(".sheet")) document.querySelector(".sheet").scrollTop = sheetScroll;
     document.getElementById("foot").innerHTML = footHTML();
     document.body.style.overflow = state.sheet ? "hidden" : "";
   }
@@ -224,13 +326,31 @@
     try {
       const o = await rpc("get_order", { p_id: state.orderId });
       if (o) {
-        const changed = !state.order || state.order.status !== o.status || state.order.has_feedback !== o.has_feedback;
+        const changed = !state.order || state.order.status !== o.status || state.order.has_feedback !== o.has_feedback
+          || state.order.ready_by !== o.ready_by;
         state.order = o;
         if (changed) render();
       }
     } catch { /* network blip: try again */ }
     const done = state.order && (state.order.has_feedback || state.order.status === "cancelled");
     if (!done) pollTimer = setTimeout(poll, 5000);
+  }
+
+  async function placeOrder() {
+    keepTyped();
+    const items = Object.entries(state.cart).map(([id, qty]) => ({ id, qty }));
+    if (!online()) {
+      return rpc("place_order", { p_code: code, p_items: items, p_note: state.note, p_payment: state.pay });
+    }
+    const del = state.otype === "delivery";
+    const id = await rpc("place_online_order", {
+      p_type: state.otype, p_items: items, p_note: state.note, p_payment: state.pay,
+      p_name: state.name, p_phone: state.phone, p_zone: del && state.zone ? state.zone : null,
+      p_address: del ? state.address : "", p_lat: del ? state.lat : null, p_lng: del ? state.lng : null,
+    });
+    // Remember the details so next time is faster.
+    store.set("am-customer", JSON.stringify({ name: state.name, phone: state.phone, zone: state.zone, address: state.address }));
+    return id;
   }
 
   app.addEventListener("click", async (e) => {
@@ -245,20 +365,28 @@
     }
     else if (el.dataset.cat) { state.cat = el.dataset.cat; render(); }
     else if (el.dataset.pay) { state.pay = el.dataset.pay; render(); }
+    else if (el.dataset.otype) { keepTyped(); state.otype = el.dataset.otype; render(); }
     else if (el.dataset.star) { state.rating = Number(el.dataset.star); render(); }
     else if (el.id === "open-sheet") { state.sheet = true; render(); }
     else if (el.id === "close-sheet") { state.sheet = false; render(); }
     else if (el.id === "order-more") { state.view = "menu"; render(); window.scrollTo(0, 0); }
+    else if (el.id === "geo") {
+      if (!navigator.geolocation) return toast(t("c.locFail"), true);
+      el.disabled = true;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => { state.lat = pos.coords.latitude; state.lng = pos.coords.longitude; render(); },
+        () => { toast(t("c.locFail"), true); el.disabled = false; },
+        { enableHighAccuracy: true, timeout: 15000 });
+    }
     else if (el.id === "place") {
       if (state.sending) return;
-      state.note = document.getElementById("note")?.value || "";
+      keepTyped();
       state.sending = true; render();
       try {
-        const items = Object.entries(state.cart).map(([id, qty]) => ({ id, qty }));
-        const id = await rpc("place_order", { p_code: code, p_items: items, p_note: state.note, p_payment: state.pay });
+        const id = await placeOrder();
         rememberOrder(id);
-        Object.assign(state, { cart: {}, note: "", sheet: false, view: "track", orderId: id, order: null, rating: 0 });
-        toast(t("c.sent"));
+        Object.assign(state, { cart: {}, note: "", sheet: false, view: "track", orderId: id, order: null, rating: 0, lat: null, lng: null });
+        toast(online() ? t("c.received") : t("c.sent"));
         render(); window.scrollTo(0, 0); poll();
       } catch (err) {
         toast(err.message || t("common.error"), true);
@@ -277,6 +405,7 @@
     }
   });
 
+  app.addEventListener("change", (e) => { if (e.target.id === "czone") { state.zone = e.target.value; render(); } });
   app.addEventListener("click", (e) => { if (e.target.id === "sheet-bg") { state.sheet = false; render(); } });
   document.getElementById("brand").addEventListener("click", (e) => {
     e.preventDefault();

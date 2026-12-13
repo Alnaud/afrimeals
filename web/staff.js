@@ -45,12 +45,92 @@
   function tabsFor(role) {
     if (role === "kitchen") return ["kitchen"];
     if (role === "waiter") return ["waiter"];
-    return ["today", "kitchen", "waiter", "menu", "offers", "tables", "staff", "feedback", "settings"];
+    return ["today", "kitchen", "waiter", "delivery", "menu", "offers", "tables", "staff", "feedback", "settings"];
   }
   const TAB_LABEL = {
-    today: "a.today", kitchen: "s.kitchen", waiter: "s.waiter", menu: "a.menu", offers: "a.offers",
+    today: "a.today", kitchen: "s.kitchen", waiter: "s.waiter", delivery: "a.delivery", menu: "a.menu", offers: "a.offers",
     tables: "a.tables", staff: "a.staff", feedback: "a.feedback", settings: "a.settings",
   };
+  // A notification tap opens staff.html#kitchen or #waiter.
+  const fromHash = () => { const h = location.hash.slice(1); if (h) tab = h; };
+  fromHash();
+  window.addEventListener("hashchange", () => { fromHash(); if (session) render(); });
+
+  const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const whereLabel = (o) => (o.order_type === "delivery" ? `🛵 ${t("common.delivery")}`
+    : o.order_type === "pickup" ? `🛍️ ${t("common.pickup")}` : t("common.table", { n: o.table_no }));
+  const statusLabel = (o) => (o.order_type === "pickup" && o.status === "served" ? t("w.pickedUp").replace("✓ ", "")
+    : o.order_type === "delivery" && o.status === "served" ? t("w.delivered").replace("✓ ", "") : t(`a.status.${o.status}`));
+  const waLink = (phone, text) => `https://wa.me/${encodeURIComponent(phone)}${text ? `?text=${encodeURIComponent(text)}` : ""}`;
+
+  // ---------- phone notifications ----------
+  const NOTIFY_URL = `${window.AFRIMEALS_CONFIG.SUPABASE_URL}/functions/v1/notify`;
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+  let swReg = null;
+  let installPrompt = null;
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").then((r) => { swReg = r; renderNotif(); }).catch(() => {});
+  }
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; renderNotif(); });
+
+  function b64ToBytes(s) {
+    const p = s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4);
+    return Uint8Array.from(atob(p), (c) => c.charCodeAt(0));
+  }
+  async function currentSub() {
+    if (!swReg || !swReg.pushManager) return null;
+    try { return await swReg.pushManager.getSubscription(); } catch { return null; }
+  }
+  async function notifState() {
+    if (isIOS && !standalone) return "ios";
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return "unsupported";
+    if (Notification.permission === "denied") return "denied";
+    return (await currentSub()) ? "on" : "off";
+  }
+  async function turnOnNotif() {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") { renderNotif(); return toast(t("n.denied"), true); }
+    const reg = swReg || await navigator.serviceWorker.ready;
+    let key;
+    try {
+      const r = await fetch(NOTIFY_URL, { headers: { apikey: window.AFRIMEALS_CONFIG.SUPABASE_ANON_KEY } });
+      key = (await r.json()).publicKey;
+    } catch { key = null; }
+    if (!key) return toast(t("n.notReady"), true);
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+    await call("save_push_subscription", { p_sub: sub.toJSON() });
+    reg.showNotification("Afri Meals", { body: t("n.test"), icon: "images/icon-192.png", tag: "am-test" });
+    toast(t("n.saved"));
+    renderNotif();
+  }
+  async function turnOffNotif() {
+    const sub = await currentSub();
+    if (sub) {
+      try { await call("remove_push_subscription", { p_endpoint: sub.endpoint }); } catch { /* ignore */ }
+      await sub.unsubscribe().catch(() => {});
+    }
+    renderNotif();
+  }
+  // Keep this phone's notifications linked to whoever is logged in on it.
+  async function resyncNotif() {
+    const sub = await currentSub();
+    if (sub && session) call("save_push_subscription", { p_sub: sub.toJSON() }).catch(() => {});
+  }
+  async function renderNotif() {
+    const box = document.getElementById("notif");
+    if (!box || !session) return;
+    const st = await notifState();
+    const install = installPrompt && !standalone ? `<button class="btn ghost sm" data-act="install">${esc(t("n.install"))}</button>` : "";
+    if (st === "on") {
+      box.innerHTML = `<div class="notif small"><span class="muted">${esc(t("n.isOn"))}</span><span class="row">${install}<button class="btn ghost sm" data-act="notif-off">${esc(t("n.off"))}</button></span></div>`;
+      return;
+    }
+    const msg = st === "ios" ? t("n.ios") : st === "denied" ? t("n.denied") : st === "unsupported" ? t("n.unsupported") : t("n.help");
+    box.innerHTML = `<div class="card notif"><div class="grow"><strong>${esc(t("n.title"))}</strong><p class="small muted">${esc(msg)}</p></div>
+      <span class="row">${install}${st === "off" ? `<button class="btn green" data-act="notif-on">${esc(t("n.on"))}</button>` : ""}</span></div>`;
+  }
 
   // ---------- login ----------
   function loginHTML() {
@@ -69,30 +149,75 @@
     try {
       session = await rpc("staff_login", { p_pin: pin });
       store.set("am-staff", JSON.stringify(session));
-      pin = ""; tab = tabsFor(session.role)[0];
+      pin = ""; if (!tabsFor(session.role).includes(tab)) tab = tabsFor(session.role)[0];
       render();
+      resyncNotif();
     } catch (e) { pin = ""; render(); fail(e); }
   }
 
   async function logout(silent) {
     clearTimeout(timer);
-    if (session && !silent) { try { await rpc("staff_logout", { p_token: session.token }); } catch { /* ignore */ } }
+    if (session && !silent) {
+      // Logging out on purpose also stops this phone's notifications.
+      const sub = await currentSub();
+      if (sub) { try { await call("remove_push_subscription", { p_endpoint: sub.endpoint }); } catch { /* ignore */ } await sub.unsubscribe().catch(() => {}); }
+      try { await rpc("staff_logout", { p_token: session.token }); } catch { /* ignore */ }
+    }
     session = null; store.del("am-staff"); tab = null; render();
   }
   logoutBtn.addEventListener("click", () => logout(false));
 
   // ---------- boards ----------
-  function ticketHTML(o, actions) {
-    return `<article class="card ticket ${o.status}">
+  function customerHTML(o, waText) {
+    if (!o.order_type || o.order_type === "table") return "";
+    const map = o.lat != null && o.lng != null ? `https://www.google.com/maps/search/?api=1&query=${o.lat},${o.lng}` : "";
+    return `<div class="cust"><strong>${esc(o.customer_name)}</strong> · <a href="tel:+${esc(o.customer_phone)}">+${esc(o.customer_phone)}</a>
+      ${o.order_type === "delivery" ? `<br><span class="small">${esc(o.zone_name)} · ${esc(o.address)}</span>` : ""}
+      <div class="row" style="margin-top:6px">
+        <a class="btn ghost sm" href="tel:+${esc(o.customer_phone)}">${esc(t("w.call"))}</a>
+        <a class="btn ghost sm" target="_blank" rel="noopener" href="${esc(waLink(o.customer_phone, waText))}">${esc(t("w.whatsapp"))}</a>
+        ${map ? `<a class="btn ghost sm" target="_blank" rel="noopener" href="${esc(map)}">${esc(t("w.map"))}</a>` : ""}
+      </div></div>`;
+  }
+
+  function ticketHTML(o, actions, waText = "") {
+    const cooking = ["new", "preparing"].includes(o.status);
+    const late = cooking && o.ready_by && new Date(o.ready_by) < new Date();
+    return `<article class="card ticket ${o.status} ${late ? "late" : ""}">
       <div class="row between">
-        <span class="tno">${esc(t("common.table", { n: o.table_no }))}</span>
-        <span class="badge ${o.status}">${esc(t(`a.status.${o.status}`))}</span>
+        <span class="tno">${esc(whereLabel(o))}</span>
+        <span class="badge ${o.status}">${esc(statusLabel(o))}</span>
       </div>
-      <p class="small muted" style="margin:4px 0 0">${esc(timeAgo(o.created_at))} · ${o.payment_method === "momo" ? "MoMo" : "💵"} ${o.paid ? `· <span class="badge ok">${esc(t("a.isPaid"))}</span>` : ""}</p>
+      <p class="small muted" style="margin:4px 0 0">${esc(timeAgo(o.created_at))} · ${o.payment_method === "momo" ? "MoMo" : "💵"} · ${rwf(o.total)} ${o.paid ? `· <span class="badge ok">${esc(t("a.isPaid"))}</span>` : ""}</p>
+      ${cooking && o.ready_by ? `<span class="eta">⏱️ ${esc(t("k.readyBy", { time: clock(o.ready_by) }))}${late ? ` · ${esc(t("k.late"))}` : ""}</span>` : ""}
+      ${customerHTML(o, waText)}
       <ul>${o.items.map((i) => `<li><b>${i.qty}×</b>${esc(dishName(i))}</li>`).join("")}</ul>
       ${o.note ? `<p class="note">📝 ${esc(o.note)}</p>` : ""}
       <div class="row">${actions}</div>
     </article>`;
+  }
+
+  function waiterHTML(list) {
+    const pay = list.filter((o) => o.status === "awaiting_payment");
+    const ready = list.filter((o) => o.status === "ready");
+    const out = list.filter((o) => o.status === "out");
+    const unpaid = list.filter((o) => o.status === "served");
+    const h = (k, first) => `<h2 style="grid-column:1/-1${first ? "" : ";margin-top:12px"}">${esc(t(k))}</h2>`;
+    const readyBtn = (o) => o.order_type === "delivery"
+      ? `<button class="btn green" data-status="out" data-id="${o.id}">${esc(t("w.out"))}</button>`
+      : `<button class="btn green" data-status="served" data-id="${o.id}">${esc(o.order_type === "pickup" ? t("w.pickedUp") : `✓ ${t("w.served")}`)}</button>`;
+    const name = (o) => (o.customer_name || "").split(" ")[0];
+    return `
+      ${pay.length ? h("w.checkPay", true) + pay.map((o) => ticketHTML(o,
+        `<button class="btn green" data-confirm="${o.id}">${esc(t("w.payArrived"))}</button><button class="btn danger sm" data-status="cancelled" data-id="${o.id}">${esc(t("w.noPay"))}</button>`)).join("") : ""}
+      ${h("w.ready", !pay.length)}
+      ${ready.length ? ready.map((o) => ticketHTML(o, readyBtn(o),
+        o.order_type === "pickup" ? t("w.msgReady", { name: name(o) }) : "")).join("") : `<p class="muted" style="grid-column:1/-1">${esc(t("w.none"))}</p>`}
+      ${out.length ? h("w.onTheWay") + out.map((o) => ticketHTML(o,
+        `<button class="btn green" data-status="served" data-id="${o.id}">${esc(t("w.delivered"))}</button>${!o.paid ? `<span class="small muted">${esc(t("w.payCounter"))} · <strong>${rwf(o.total)}</strong></span>` : ""}`,
+        t("w.msgOut", { name: name(o) }))).join("") : ""}
+      ${unpaid.length ? h("w.unpaid") + unpaid.map((o) => ticketHTML(o,
+        `<span class="small muted grow">${esc(o.payment_method === "momo" ? t("w.payMomo") : t("w.payCounter"))} · <strong>${rwf(o.total)}</strong></span><button class="btn gold sm" data-paid="${o.id}">${esc(t("w.paid"))}</button>`)).join("") : ""}`;
   }
 
   async function loadBoard(scope) {
@@ -101,7 +226,7 @@
     try { list = await call("staff_orders", { p_scope: scope }); }
     catch (e) { if (session) timer = setTimeout(() => loadBoard(scope), 8000); return; }
     if (!session || tab !== scope) return;
-    const ids = new Set(list.filter((o) => (scope === "kitchen" ? o.status === "new" : o.status === "ready")).map((o) => o.id));
+    const ids = new Set(list.filter((o) => (scope === "kitchen" ? o.status === "new" : ["ready", "awaiting_payment"].includes(o.status))).map((o) => o.id));
     if ([...ids].some((id) => !lastIds.has(id)) && lastIds.size + ids.size > 0 && boardLoaded) beep();
     lastIds = ids; boardLoaded = true;
     const box = document.getElementById("board");
@@ -113,13 +238,7 @@
           : `<button class="btn green" data-status="ready" data-id="${o.id}">✓ ${esc(t("k.ready"))}</button><button class="btn danger sm" data-status="cancelled" data-id="${o.id}">${esc(t("k.cancel"))}</button>`,
       )).join("") : `<p class="muted">${esc(t("k.none"))}</p>`;
     } else {
-      const ready = list.filter((o) => o.status === "ready");
-      const unpaid = list.filter((o) => o.status === "served");
-      box.innerHTML = `
-        <h2 style="grid-column:1/-1">${esc(t("w.ready"))}</h2>
-        ${ready.length ? ready.map((o) => ticketHTML(o, `<button class="btn green" data-status="served" data-id="${o.id}">✓ ${esc(t("w.served"))}</button>`)).join("") : `<p class="muted" style="grid-column:1/-1">${esc(t("w.none"))}</p>`}
-        ${unpaid.length ? `<h2 style="grid-column:1/-1;margin-top:12px">${esc(t("w.unpaid"))}</h2>` + unpaid.map((o) => ticketHTML(o,
-          `<span class="small muted grow">${esc(o.payment_method === "momo" ? t("w.payMomo") : t("w.payCounter"))} · <strong>${rwf(o.total)}</strong></span><button class="btn gold sm" data-paid="${o.id}">${esc(t("w.paid"))}</button>`)).join("") : ""}`;
+      box.innerHTML = waiterHTML(list);
     }
     timer = setTimeout(() => loadBoard(scope), 4000);
   }
@@ -149,8 +268,8 @@
         ${r.top.length ? `<div class="card" style="margin-top:16px"><h3>${esc(t("a.top"))}</h3><div class="list">${r.top.map((x) => `<div class="row between"><span>${esc(x.name)}</span><span class="muted">${x.qty} · ${rwf(x.value)}</span></div>`).join("")}</div></div>` : ""}
         <h3 style="margin:20px 0 8px">${esc(t("a.orders"))}</h3>
         <div class="card list">${orders.length ? orders.slice().reverse().map((o) => `
-          <div class="row between"><span class="grow"><strong>${esc(t("common.table", { n: o.table_no }))}</strong> · <span class="small muted">${esc(timeAgo(o.created_at))}</span><br><span class="small">${o.items.map((i) => `${i.qty}× ${esc(dishName(i))}`).join(", ")}</span></span>
-          <span class="center"><span class="badge ${o.status}">${esc(t(`a.status.${o.status}`))}</span><br><span class="small">${rwf(o.total)} · ${esc(o.paid ? t("a.isPaid") : t("a.unpaid"))}</span></span></div>`).join("") : `<p class="muted">${esc(t("a.noOrders"))}</p>`}</div>`;
+          <div class="row between"><span class="grow"><strong>${esc(whereLabel(o))}</strong>${o.customer_name ? ` · ${esc(o.customer_name)}` : ""} · <span class="small muted">${esc(timeAgo(o.created_at))}</span><br><span class="small">${o.items.map((i) => `${i.qty}× ${esc(dishName(i))}`).join(", ")}</span></span>
+          <span class="center"><span class="badge ${o.status}">${esc(statusLabel(o))}</span><br><span class="small">${rwf(o.total)} · ${esc(o.paid ? t("a.isPaid") : t("a.unpaid"))}</span></span></div>`).join("") : `<p class="muted">${esc(t("a.noOrders"))}</p>`}</div>`;
     } catch (e) { fail(e); }
     clearTimeout(timer);
     timer = setTimeout(() => { if (tab === "today") loadToday(); }, 15000);
@@ -322,7 +441,7 @@
     const box = document.getElementById("pane");
     const list = await call("admin_feedback");
     box.innerHTML = `<div class="card list">${list.map((f) => `<div><div class="row between"><strong style="color:var(--gold)">${"★".repeat(f.rating)}<span style="color:var(--line)">${"★".repeat(5 - f.rating)}</span></strong>
-      <span class="small muted">${esc(t("common.table", { n: f.table_no }))} · ${esc(new Date(f.created_at).toLocaleString())}</span></div>
+      <span class="small muted">${esc(whereLabel(f))}${f.customer_name ? ` · ${esc(f.customer_name)}` : ""} · ${esc(new Date(f.created_at).toLocaleString())}</span></div>
       ${f.comment ? `<p style="margin:6px 0 0">${esc(f.comment)}</p>` : ""}</div>`).join("") || `<p class="muted">${esc(t("a.noFeedback"))}</p>`}</div>`;
   }
 
@@ -397,6 +516,53 @@
     });
   }
 
+  // ---------- admin: delivery ----------
+  async function loadDelivery() {
+    const box = document.getElementById("pane");
+    const [{ data: s, error }, zones] = await Promise.all([
+      sb.from("settings").select("*").eq("id", 1).single(), call("admin_zones")]);
+    if (error) return fail(error);
+    box._zones = zones;
+    const link = new URL("./", location.href).href;
+    box.innerHTML = `<div class="card stack">
+        <div><h3>${esc(t("a.onlineLink"))}</h3><p class="small muted" style="margin:4px 0 0">${esc(t("a.onlineLinkHelp"))}</p></div>
+        <div class="linkbox"><input readonly id="olink" value="${esc(link)}"/><button class="btn sm" data-act="copy-link">${esc(t("a.copy"))}</button></div>
+        <div data-qr="${esc(link)}" style="width:160px"></div>
+      </div>
+      <form class="card stack" id="delivery-form" style="margin-top:16px">
+        ${checkbox("online_enabled", t("a.onlineOn"), s.online_enabled)}
+        ${checkbox("pickup_enabled", t("a.pickupOn"), s.pickup_enabled)}
+        ${checkbox("cash_on_delivery", t("a.codOn"), s.cash_on_delivery)}
+        <label class="field" style="max-width:260px">${esc(t("a.prep"))}<input name="prep_minutes" type="number" min="0" max="600" value="${esc(s.prep_minutes ?? 60)}"/></label>
+        <p class="small muted" style="margin-top:4px">${esc(t("a.prepHelp"))}</p>
+        <button class="btn" type="submit">${esc(t("common.save"))}</button>
+      </form>
+      <div class="row between" style="margin-top:20px"><div><h3>${esc(t("a.zones"))}</h3><p class="small muted" style="margin:2px 0 0">${esc(t("a.zonesHelp"))}</p></div>
+        <button class="btn sm" data-act="new-zone">+ ${esc(t("a.newZone"))}</button></div>
+      <div class="card list" style="margin-top:8px">${zones.map((z) => `<div class="row"><span class="grow"><strong>${esc(pick(z, "name"))}</strong><br><span class="small muted">${rwf(z.fee)}</span></span>
+        <span class="badge ${z.active ? "ok" : ""}">${esc(z.active ? t("a.live") : t("a.hidden"))}</span>
+        <button class="btn ghost sm" data-act="edit-zone" data-id="${z.id}">${esc(t("common.edit"))}</button></div>`).join("") || `<p class="muted">—</p>`}</div>`;
+    const qr = box.querySelector("[data-qr]");
+    if (window.QRCode) new window.QRCode(qr, { text: link, width: 160, height: 160, correctLevel: window.QRCode.CorrectLevel.M });
+    const form = document.getElementById("delivery-form");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const p = { online_enabled: form.online_enabled.checked, pickup_enabled: form.pickup_enabled.checked,
+        cash_on_delivery: form.cash_on_delivery.checked, prep_minutes: Math.round(Number(form.prep_minutes.value) || 0) };
+      try { await call("admin_save_settings", { p }); toast(t("a.saved")); } catch (err) { fail(err); }
+    });
+  }
+
+  function editZone(z = { active: true }) {
+    modal(z.id ? t("common.edit") : t("a.newZone"),
+      `<div class="grid2">${input("name_en", t("a.nameEn"), z.name_en, "required maxlength=80")}${input("name_rw", t("a.nameRw"), z.name_rw, "maxlength=80")}</div>` +
+      `<div class="grid2">${input("fee", t("a.fee"), z.fee ?? "", "type=number min=0 required")}${input("sort", t("a.order"), z.sort ?? 0, "type=number")}</div>` +
+      checkbox("active", t("a.active"), z.active) +
+      (z.id ? `<button type="button" class="btn danger sm" data-del-zone="${z.id}">${esc(t("common.delete"))}</button>` : ""),
+      (f) => call("admin_save_zone", { p: { id: z.id || "", name_en: f.name_en.value, name_rw: f.name_rw.value,
+        fee: Math.max(0, Math.round(Number(f.fee.value))), sort: f.sort.value || 0, active: f.active.checked } }));
+  }
+
   // ---------- render ----------
   function render() {
     clearTimeout(timer);
@@ -412,10 +578,12 @@
     if (!tabs.includes(tab)) tab = tabs[0];
     boardLoaded = false; lastIds = new Set();
     app.innerHTML = `${tabs.length > 1 ? `<nav class="atabs">${tabs.map((x) => `<button class="atab ${x === tab ? "on" : ""}" data-tab="${x}">${esc(t(TAB_LABEL[x]))}</button>`).join("")}</nav>` : ""}
+      <div id="notif"></div>
       <section id="pane">${tab === "kitchen" || tab === "waiter" ? boardHTML(tab) : `<p class="muted">${esc(t("common.loading"))}</p>`}</section>`;
     const loaders = { kitchen: () => loadBoard("kitchen"), waiter: () => loadBoard("waiter"), today: loadToday, menu: loadMenu,
-      offers: loadOffers, tables: loadTables, staff: loadStaff, feedback: loadFeedback, settings: loadSettings };
+      offers: loadOffers, delivery: loadDelivery, tables: loadTables, staff: loadStaff, feedback: loadFeedback, settings: loadSettings };
     Promise.resolve(loaders[tab]()).catch(fail);
+    renderNotif();
   }
 
   // ---------- events ----------
@@ -455,6 +623,12 @@
       catch (err) { fail(err); el.disabled = false; }
       return;
     }
+    if (el.dataset.confirm) {
+      el.disabled = true;
+      try { await call("confirm_payment", { p_order: el.dataset.confirm }); toast(t("a.saved")); loadBoard(tab); }
+      catch (err) { fail(err); el.disabled = false; }
+      return;
+    }
     if (el.dataset.paid) {
       el.disabled = true;
       try { await call("set_order_paid", { p_order: el.dataset.paid, p_paid: true }); loadBoard(tab); }
@@ -476,6 +650,16 @@
       case "edit-item": return editItem(menuCache.items.find((k) => k.id === el.dataset.id));
       case "new-offer": return editOffer();
       case "edit-offer": return editOffer(pane._offers.find((k) => k.id === el.dataset.id));
+      case "notif-on": el.disabled = true; try { await turnOnNotif(); } catch (err) { fail(err); renderNotif(); } return;
+      case "notif-off": el.disabled = true; return turnOffNotif();
+      case "install": if (installPrompt) { installPrompt.prompt(); installPrompt = null; } return renderNotif();
+      case "new-zone": return editZone();
+      case "edit-zone": return editZone(pane._zones.find((k) => k.id === el.dataset.id));
+      case "copy-link": {
+        const v = document.getElementById("olink").value;
+        try { await navigator.clipboard.writeText(v); } catch { document.getElementById("olink").select(); document.execCommand("copy"); }
+        return toast(t("a.copied"));
+      }
       case "new-staff": return editStaff();
       case "edit-staff": return editStaff(pane._staff.find((k) => k.id === el.dataset.id));
       case "set-tables":
@@ -484,9 +668,10 @@
   });
   // Delete buttons live inside the pop-up forms.
   document.body.addEventListener("click", async (e) => {
-    const el = e.target.closest("[data-del-cat],[data-del-item],[data-del-offer]");
+    const el = e.target.closest("[data-del-cat],[data-del-item],[data-del-offer],[data-del-zone]");
     if (!el || !confirm(t("a.confirmDelete"))) return;
     try {
+      if (el.dataset.delZone) await call("admin_delete_zone", { p_id: el.dataset.delZone });
       if (el.dataset.delCat) await call("admin_delete_category", { p_id: el.dataset.delCat });
       if (el.dataset.delItem) await call("admin_delete_item", { p_id: el.dataset.delItem });
       if (el.dataset.delOffer) await call("admin_delete_promotion", { p_id: el.dataset.delOffer });

@@ -1,0 +1,15 @@
+{
+  "name": "Afri Meals Staff",
+  "short_name": "Afri Staff",
+  "description": "Kitchen, waiter and admin screens for Afri Meals",
+  "start_url": "staff.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fbf7f0",
+  "theme_color": "#1f4d3a",
+  "icons": [
+    { "src": "images/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "images/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "images/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
